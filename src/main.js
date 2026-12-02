@@ -23,8 +23,8 @@ const CLAW_MASS = 0.8;
 const CARRIAGE_ACCEL = 2.8;
 const SWING_DAMP = 3;
 const PRIZE_COUNT = 46;
-const GRAB_RADIUS = 0.3;
-const nextStrongAt = () => 5 + Math.floor(Math.random() * 6);   // 5~10판 실패 후 강한 집게
+const GRAB_RADIUS = 0.33;
+const nextStrongAt = () => 3 + Math.floor(Math.random() * 3);   // 3~5판째에 강한 집게
 const MOVE_TIME = 15;        // 조작 제한 시간(초): 첫 조작부터 카운트, 끝나면 자동으로 내려감
 
 const G_STATIC = 1, G_PRIZE = 2, G_CLAW = 4;
@@ -556,7 +556,7 @@ function tryGrab() {
   // 일정 횟수 실패가 쌓이면(확률 주기) 힘이 세져 제대로 잡힌다.
   const q = 1 - d / GRAB_RADIUS;
   const strong = game.sinceWin >= game.strongAt;
-  let hold = strong ? (q > 0.3 ? 0.93 : 0.3) : 0.14 * q;
+  let hold = strong ? (q > 0.2 ? 0.95 : 0.4) : 0.17 * q;
   if (p.jumbo) hold *= 0.75;
 
   // 현재 위치 그대로 붙잡은 뒤 집게 중심으로 서서히 끌어당김
