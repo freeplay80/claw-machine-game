@@ -23,8 +23,8 @@ const CLAW_MASS = 0.8;
 const CARRIAGE_ACCEL = 2.8;
 const SWING_DAMP = 3;
 const PRIZE_COUNT = 46;
-const GRAB_RADIUS = 0.33;
-const nextStrongAt = () => 3 + Math.floor(Math.random() * 3);   // 3~5판째에 강한 집게
+const GRAB_RADIUS = 0.3;
+const nextStrongAt = () => 5 + Math.floor(Math.random() * 6);   // 5~10판 실패 후 강한 집게
 const MOVE_TIME = 15;        // 조작 제한 시간(초): 첫 조작부터 카운트, 끝나면 자동으로 내려감
 
 const G_STATIC = 1, G_PRIZE = 2, G_CLAW = 4;
@@ -421,7 +421,8 @@ function renderClaw() {
 
 // ───────────────────────── 경품 ─────────────────────────
 const prizes = [];
-let settling = false;
+let settleT = 0;      // 경품을 쏟아부은 뒤 자리 잡는 시간(초). 이 동안 배출구로 빠진 것은 다시 떨어뜨린다
+let pileFresh = true; // 아직 아무도 건드리지 않은 더미인지
 let heap = { x: 0.3, z: -0.3 };
 
 // 일부는 한곳에 몰아서 떨어뜨려 더미가 생기게 한다
@@ -470,12 +471,7 @@ function removePrize(p) {
 function fillMachine(count) {
   heap = { x: Math.random() * 1.2 - 0.3, z: Math.random() * 1.2 - 0.8 };
   for (let i = 0; i < count; i++) spawnPrize(0.5 + (i % 10) * 0.2 + Math.random() * 0.12);
-}
-
-function settle(steps) {
-  settling = true;
-  for (let i = 0; i < steps; i++) physicsStep();
-  settling = false;
+  settleT = 3.5;
 }
 
 // ───────────────────────── 게임 상태 ─────────────────────────
@@ -511,10 +507,13 @@ function startGame() {
   game.pendingMask.length = 0;
   for (const r of reveals) if (r.model) revealHolder.remove(r.model);
   reveals.length = 0;
-  while (prizes.length) removePrize(prizes[0]);
   resetClaw();
-  fillMachine(PRIZE_COUNT);
-  settle(420);
+  // 메뉴 뒤에서 이미 쌓아 둔 더미가 그대로면 다시 만들지 않는다.
+  // 다시 만들 때도 미리 계산하느라 멈추지 않고, 눈앞에서 쏟아져 쌓이게 둔다.
+  if (!pileFresh) {
+    while (prizes.length) removePrize(prizes[0]);
+    fillMachine(PRIZE_COUNT);
+  }
   Object.assign(game, { coins: START_COINS, score: 0, wonThisRound: 0, collected: [], sinceWin: 0, strongAt: nextStrongAt(), timing: false });
   $('collection').innerHTML = '';
   $('overlay').classList.add('hidden');
@@ -532,6 +531,7 @@ function tryDrop() {
   game.grabTried = false;
   game.slipAt = Infinity;
   claw.slackT = 0;
+  pileFresh = false;
   sfx.coin();
   btnPress = 1;
   setState('DROP');
@@ -558,7 +558,7 @@ function tryGrab() {
   // 일정 횟수 실패가 쌓이면(확률 주기) 힘이 세져 제대로 잡힌다.
   const q = 1 - d / GRAB_RADIUS;
   const strong = game.sinceWin >= game.strongAt;
-  let hold = strong ? (q > 0.2 ? 0.95 : 0.4) : 0.17 * q;
+  let hold = strong ? (q > 0.3 ? 0.93 : 0.3) : 0.14 * q;
   if (p.jumbo) hold *= 0.75;
 
   // 현재 위치 그대로 붙잡은 뒤 집게 중심으로 서서히 끌어당김
@@ -706,6 +706,7 @@ function limitSpeed(b, max) {
 
 function physicsStep() {
   stepReveals(STEP);
+  settleT = Math.max(0, settleT - STEP);
   updateClawShapes();
   // 줄과 관절의 마찰: 캐리지 기준 흔들림과 회전을 서서히 줄인다
   const cb0 = claw.body, kd = Math.min(1, SWING_DAMP * STEP);
@@ -721,7 +722,7 @@ function physicsStep() {
     const p = prizes[i], b = p.body;
     limitSpeed(b, 7);   // 끼임으로 인한 튕김 방지
     if (b.position.y < -0.5 || b.position.y > HEIGHT + 1) {
-      if (settling || game.state === 'MENU' || b.position.y > 0) {                // 초기 배치 중이거나 이탈 → 다시 떨어뜨림
+      if (settleT > 0 || game.state === 'MENU' || b.position.y > 0) {                // 초기 배치 중이거나 이탈 → 다시 떨어뜨림
         b.position.copy(spawnPoint(1.5));
         b.velocity.setZero();
       } else {
@@ -1001,8 +1002,9 @@ canvas.addEventListener('wheel', (e) => {
 // 메뉴 뒤에 보일 초기 배치
 resetClaw();
 fillMachine(PRIZE_COUNT);
-settle(420);
 updateHud();
+$('startBtn').disabled = false;
+$('startBtn').textContent = '게임 시작';
 
 const clock = new THREE.Clock();
 let acc = 0;

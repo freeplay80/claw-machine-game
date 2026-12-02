@@ -8,11 +8,17 @@
 <script type="importmap">
 {
   "imports": {
-    "three": "./vendor/three.module.js",
-    "cannon-es": "./vendor/cannon-es.js"
+    "three": "./vendor/three.min.js",
+    "cannon-es": "./vendor/cannon-es.min.js"
   }
 }
 </script>
+<!-- 모듈을 차례로 기다리지 않고 한꺼번에 내려받는다 -->
+<link rel="modulepreload" href="./vendor/three.min.js">
+<link rel="modulepreload" href="./vendor/cannon-es.min.js">
+<link rel="modulepreload" href="./src/main.js">
+<link rel="modulepreload" href="./src/prizes.js">
+<link rel="modulepreload" href="./src/audio.js">
 </head>
 <body>
 <canvas id="scene"></canvas>
@@ -45,7 +51,7 @@
   <div class="card">
     <h1>3D 인형뽑기</h1>
     <p id="overlayText">집게를 움직여 인형을 뽑아 왼쪽 앞 배출구에 떨어뜨리세요.<br>집게 힘이 약해서 자주 놓칩니다. 흔들림이 멎은 뒤 한가운데를 노리세요.</p>
-    <button id="startBtn">게임 시작</button>
+    <button id="startBtn" disabled>불러오는 중…</button>
   </div>
 </div>
 
