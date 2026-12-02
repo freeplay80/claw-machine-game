@@ -96,3 +96,5 @@ html, body {
 #timer.show { opacity: 1; }
 #timer.hurry { color: #ff5f6f; border-color: #ff5f6f; }
 @media (max-width: 640px) { #timer { top: 84px; } #collection { top: 136px; } }
+
+.card button:disabled { background: #6b5a80; box-shadow: 0 5px 0 #3d3250; cursor: default; }
