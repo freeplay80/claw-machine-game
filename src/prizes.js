@@ -16,6 +16,7 @@ function plush(color) {
 }
 const eyeMat = new THREE.MeshStandardMaterial({ color: 0x15121c, roughness: 0.25 });
 const goldMat = new THREE.MeshStandardMaterial({ color: 0xffc928, roughness: 0.25, metalness: 0.85, emissive: 0x4a3200 });
+const shiny = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.3, metalness: 0.2, ...extra });
 
 function part(parent, geo, mat, x, y, z, sx, sy = sx, sz = sx) {
   const m = new THREE.Mesh(geo, mat);
@@ -101,15 +102,6 @@ const builders = {
     }
     const mouth = part(g, capsuleGeo, plush(0x2d6b1e), 0, hy - 0.2 * r, 0.64 * r, 0.02 * r, 0.1 * r, 0.02 * r);
     mouth.rotation.z = Math.PI / 2;
-    return g;
-  },
-  capsule(r) {
-    const g = new THREE.Group();
-    part(g, sphereGeo, goldMat, 0, 0, 0, r);
-    const band = part(g, sphereGeo, plush(0xffffff), 0, 0, 0, r * 1.02, r * 0.12, r * 1.02);
-    band.material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.3 });
-    const star = part(g, sphereGeo, new THREE.MeshStandardMaterial({ color: 0xff4f9e, emissive: 0xff4f9e, emissiveIntensity: 0.5 }), 0, 0, r * 0.93, r * 0.28, r * 0.28, r * 0.08);
-    star.castShadow = false;
     return g;
   },
 };
@@ -215,6 +207,124 @@ Object.assign(builders, {
   },
 });
 
+// ── 캡슐과 그 내용물 ──
+// 캡슐은 위쪽이 투명해서 안의 내용물이 비쳐 보이고, 뽑으면 열어서 꺼낸다.
+export const CONTENTS = [
+  { id: 'sticker', name: '별 스티커', emoji: '⭐', points: 100, weight: 30, rarity: '흔함' },
+  { id: 'keyring', name: '하트 열쇠고리', emoji: '🔑', points: 200, weight: 25, rarity: '흔함' },
+  { id: 'robot', name: '미니 로봇', emoji: '🤖', points: 300, weight: 20, rarity: '희귀' },
+  { id: 'ring', name: '보석 반지', emoji: '💍', points: 500, weight: 13, rarity: '희귀' },
+  { id: 'diamond', name: '다이아몬드', emoji: '💎', points: 800, weight: 8, rarity: '초희귀' },
+  { id: 'crown', name: '황금 왕관', emoji: '👑', points: 1500, weight: 4, rarity: '전설' },
+];
+const CAPSULE_COLORS = [0xff5f8f, 0x4fa8ff, 0x52c96a, 0xffb52e, 0x9b6bff];
+
+const octaGeo = new THREE.OctahedronGeometry(1);
+const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 20);
+const hemiTop = new THREE.SphereGeometry(1, 28, 14, 0, Math.PI * 2, 0, Math.PI / 2);
+const hemiBottom = new THREE.SphereGeometry(1, 28, 14, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
+const torus = (R, t) => new THREE.TorusGeometry(R, t, 10, 28);
+
+// 내용물 모델. s는 대략적인 반지름.
+const contentBuilders = {
+  sticker(s) {
+    const g = new THREE.Group();
+    const shape = new THREE.Shape();
+    for (let k = 0; k < 10; k++) {
+      const rr = (k % 2 ? 0.48 : 1) * s, a = (k / 10) * Math.PI * 2 + Math.PI / 2;
+      shape[k ? 'lineTo' : 'moveTo'](Math.cos(a) * rr, Math.sin(a) * rr);
+    }
+    const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.12 * s, bevelEnabled: true, bevelSize: 0.05 * s, bevelThickness: 0.05 * s, bevelSegments: 2 });
+    geo.translate(0, 0, -0.06 * s);
+    g.add(new THREE.Mesh(geo, shiny(0xffd83a, { emissive: 0x5a4300 })));
+    for (const x of [-1, 1]) part(g, sphereGeo, eyeMat, x * 0.2 * s, 0.08 * s, 0.14 * s, 0.07 * s);
+    return g;
+  },
+  keyring(s) {
+    const g = new THREE.Group();
+    const metal = shiny(0xd8dde8, { metalness: 0.9, roughness: 0.2 });
+    const ring = new THREE.Mesh(torus(0.38 * s, 0.05 * s), metal);
+    ring.position.y = 0.55 * s;
+    g.add(ring);
+    part(g, cylGeo, metal, 0, 0.12 * s, 0, 0.03 * s, 0.3 * s, 0.03 * s);
+    const heart = shiny(0xff4f7f, { emissive: 0x4a0018 });
+    for (const x of [-1, 1]) part(g, sphereGeo, heart, x * 0.2 * s, -0.25 * s, 0, 0.27 * s, 0.27 * s, 0.18 * s);
+    const tip = part(g, coneGeo, heart, 0, -0.55 * s, 0, 0.4 * s, 0.5 * s, 0.17 * s);
+    tip.rotation.z = Math.PI;
+    return g;
+  },
+  robot(s) {
+    const g = new THREE.Group();
+    const steel = shiny(0x8fa8c8, { metalness: 0.6 }), dark = shiny(0x3a4a66);
+    part(g, boxGeo, steel, 0, -0.2 * s, 0, 0.9 * s, 0.8 * s, 0.6 * s);
+    part(g, boxGeo, steel, 0, 0.55 * s, 0, 0.7 * s, 0.55 * s, 0.55 * s);
+    const glow = new THREE.MeshBasicMaterial({ color: 0x6ff0ff });
+    for (const x of [-1, 1]) {
+      part(g, sphereGeo, glow, x * 0.17 * s, 0.58 * s, 0.28 * s, 0.09 * s);
+      part(g, boxGeo, dark, x * 0.6 * s, -0.15 * s, 0, 0.2 * s, 0.6 * s, 0.25 * s);
+      part(g, boxGeo, dark, x * 0.24 * s, -0.8 * s, 0, 0.28 * s, 0.4 * s, 0.35 * s);
+    }
+    part(g, cylGeo, dark, 0, 0.95 * s, 0, 0.03 * s, 0.25 * s, 0.03 * s);
+    part(g, sphereGeo, new THREE.MeshBasicMaterial({ color: 0xff5f5f }), 0, 1.1 * s, 0, 0.09 * s);
+    part(g, boxGeo, new THREE.MeshBasicMaterial({ color: 0xffd84a }), 0, -0.15 * s, 0.31 * s, 0.4 * s, 0.25 * s, 0.02 * s);
+    return g;
+  },
+  ring(s) {
+    const g = new THREE.Group();
+    const band = new THREE.Mesh(torus(0.55 * s, 0.1 * s), goldMat);
+    band.position.y = -0.2 * s;
+    g.add(band);
+    part(g, cylGeo, goldMat, 0, 0.4 * s, 0, 0.2 * s, 0.12 * s, 0.2 * s);
+    part(g, octaGeo, shiny(0xff5fb8, { emissive: 0x7a1050, roughness: 0.05, metalness: 0.4 }), 0, 0.68 * s, 0, 0.3 * s);
+    return g;
+  },
+  diamond(s) {
+    const g = new THREE.Group();
+    const gem = new THREE.MeshStandardMaterial({ color: 0x9ff4ff, emissive: 0x1f7a9a, roughness: 0.02, metalness: 0.6, flatShading: true });
+    const top = part(g, coneGeo, gem, 0, 0.42 * s, 0, 0.85 * s, 0.4 * s, 0.85 * s);
+    top.geometry = new THREE.CylinderGeometry(0.55, 1, 1, 8);
+    const bottom = part(g, coneGeo, gem, 0, -0.28 * s, 0, 0.85 * s, 1.0 * s, 0.85 * s);
+    bottom.geometry = new THREE.ConeGeometry(1, 1, 8);
+    bottom.rotation.z = Math.PI;
+    return g;
+  },
+  crown(s) {
+    const g = new THREE.Group();
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.7 * s, 0.62 * s, 0.6 * s, 24, 1, true), goldMat);
+    base.material.side = THREE.DoubleSide;
+    base.position.y = -0.2 * s;
+    g.add(base);
+    const gems = [0xff4f7f, 0x4fa8ff, 0x52c96a, 0xff4f7f, 0x4fa8ff, 0x52c96a];
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2;
+      part(g, coneGeo, goldMat, Math.cos(a) * 0.66 * s, 0.35 * s, Math.sin(a) * 0.66 * s, 0.17 * s, 0.55 * s, 0.17 * s);
+      part(g, sphereGeo, shiny(0xffffff, { emissive: 0x888888 }), Math.cos(a) * 0.66 * s, 0.66 * s, Math.sin(a) * 0.66 * s, 0.08 * s);
+      part(g, octaGeo, shiny(gems[i], { emissive: gems[i], emissiveIntensity: 0.4, roughness: 0.1 }), Math.cos(a + 0.52) * 0.69 * s, -0.2 * s, Math.sin(a + 0.52) * 0.69 * s, 0.1 * s);
+    }
+    return g;
+  },
+};
+
+// 캡슐 모델. userData에 위·아래 반쪽과 내용물을 담아 두어 개봉 연출에서 따로 움직인다.
+export function buildCapsule(r, color, contentId) {
+  const g = new THREE.Group();
+  const bottom = new THREE.Mesh(hemiBottom, shiny(color, { side: THREE.DoubleSide }));
+  const top = new THREE.Mesh(hemiTop, new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.28, roughness: 0.05, depthWrite: false, side: THREE.DoubleSide }));
+  const band = new THREE.Mesh(torus(1, 0.045), shiny(0xffffff));
+  band.rotation.x = Math.PI / 2;
+  for (const m of [bottom, top, band]) m.scale.setScalar(r);
+  bottom.castShadow = true;
+  const content = contentBuilders[contentId](r * 0.5);
+  content.traverse((o) => { o.castShadow = false; });
+  g.add(bottom, band, content, top);
+  g.userData = { top, bottom, band, content };
+  return g;
+}
+
+Object.assign(builders, {
+  capsule(r, c, extra) { return buildCapsule(r, c, extra.content.id); },
+});
+
 // ── 충돌 모양 (구·상자 조합) ──
 const sph = (r, x = 0, y = 0, z = 0) => ({ kind: 'sphere', r, pos: [x, y, z] });
 const dollShapes = (r) => [sph(r), sph(0.72 * r, 0, 1.05 * r, 0)];
@@ -268,8 +378,8 @@ export const PRIZE_TYPES = [
     grip: (r) => [0, 0.8 * r, 0], gripR: (r) => 1.1 * r,
   },
   {
-    id: 'capsule', name: '황금 캡슐', emoji: '🌟', points: 500, weight: 1.2, r: 0.18, mass: 0.35, fixedSize: true, jackpot: true,
-    colors: [0xffc928],
+    id: 'capsule', name: '캡슐', emoji: '🔮', points: 0, weight: 3, r: 0.18, mass: 0.3, fixedSize: true, capsule: true,
+    colors: CAPSULE_COLORS,
     shapes: (r) => [sph(r)], grip: () => [0, 0, 0], gripR: (r) => r,
   },
 ];
@@ -294,13 +404,15 @@ export function makePrize() {
   const scale = size.scale * (type.fixedSize ? 1 : 0.94 + Math.random() * 0.12);
   const r = type.r * scale;
   const color = type.colors[Math.floor(Math.random() * type.colors.length)];
+  const extra = type.capsule ? { content: pick(CONTENTS) } : {};
   return {
+    ...extra,
+    color,
     name: size.prefix + type.name,
     emoji: type.emoji,
     points: Math.round(type.points * size.points / 10) * 10,
-    jackpot: !!type.jackpot,
     jumbo: size.scale > 1.2,
-    mesh: builders[type.id](r, color),
+    mesh: builders[type.id](r, color, extra),
     shapes: type.shapes(r),
     grip: type.grip(r),
     gripR: type.gripR(r),

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
-import { makePrize } from './prizes.js';
+import { makePrize, buildCapsule } from './prizes.js';
 import { Sfx } from './audio.js';
 
 // ───────────────────────── 상수 ─────────────────────────
@@ -507,6 +507,8 @@ function setState(s) { game.state = s; game.t = 0; updateHud(); }
 function startGame() {
   releaseHeld();
   game.pendingMask.length = 0;
+  for (const r of reveals) if (r.model) revealHolder.remove(r.model);
+  reveals.length = 0;
   while (prizes.length) removePrize(prizes[0]);
   resetClaw();
   fillMachine(PRIZE_COUNT);
@@ -555,7 +557,6 @@ function tryGrab() {
   const q = 1 - d / GRAB_RADIUS;
   const strong = game.sinceWin >= game.strongAt;
   let hold = strong ? (q > 0.3 ? 0.93 : 0.3) : 0.14 * q;
-  if (p.jackpot) hold *= 0.7;
   if (p.jumbo) hold *= 0.75;
 
   // 현재 위치 그대로 붙잡은 뒤 집게 중심으로 서서히 끌어당김
@@ -609,21 +610,91 @@ function updateGrip(h) {
   }
 }
 
-function onWin(p) {
-  game.score += p.points;
-  game.wonThisRound++;
-  game.sinceWin = 0;
-  game.strongAt = nextStrongAt();
-  game.collected.push(p.emoji);
+// 점수·수집 목록 반영과 축하 연출
+function award(name, emoji, points, big) {
+  game.score += points;
+  game.collected.push(emoji);
   const s = document.createElement('span');
-  s.textContent = p.emoji;
+  s.textContent = emoji;
   $('collection').appendChild(s);
   if (game.score > game.best) { game.best = game.score; localStorage.setItem('claw-best', game.best); }
-  toast(`${p.emoji} ${p.name} 획득! +${p.points}점`, true, 2200);
-  p.jackpot ? sfx.jackpot() : sfx.win();
+  toast(`${emoji} ${name} 획득! +${points}점`, true, big ? 2800 : 2200);
+  big ? sfx.jackpot() : sfx.win();
   burstConfetti();
   flash = 2.2;
   updateHud();
+}
+
+function onWin(p) {
+  game.wonThisRound++;
+  game.sinceWin = 0;
+  game.strongAt = nextStrongAt();
+  if (p.content) {            // 캡슐은 화면 앞으로 가져와 열어 본 뒤에 점수를 준다
+    reveals.push({ p, t: 0, opened: false, model: null });
+    sfx.grab();
+  } else award(p.name, p.emoji, p.points, false);
+}
+
+// ── 캡슐 개봉 연출 ──
+const reveals = [];
+const REVEAL_OPEN = 1.4, REVEAL_END = 4.0;
+scene.add(camera);
+const revealRig = new THREE.Group();
+revealRig.position.set(0, 0.05, -1.6);   // 카메라 바로 앞 (캐비닛보다 가까움)
+revealRig.visible = false;
+camera.add(revealRig);
+const revealBackdrop = new THREE.Mesh(
+  new THREE.CircleGeometry(1.0, 48),
+  new THREE.MeshBasicMaterial({ color: 0x0a0418, transparent: true, opacity: 0.7, depthWrite: false }),
+);
+revealBackdrop.position.z = -0.6;
+const revealHolder = new THREE.Group();
+const revealLight = new THREE.PointLight(0xffffff, 5, 6);
+revealLight.position.set(0.4, 0.6, 1.0);
+revealRig.add(revealBackdrop, revealHolder, revealLight);
+
+// 시간 진행(물리 스텝마다): 열리는 순간 점수를 주고, 끝나면 다음 캡슐로
+function stepReveals(h) {
+  const r = reveals[0];
+  if (!r) return;
+  r.t += h;
+  if (!r.opened && r.t >= REVEAL_OPEN) {
+    r.opened = true;
+    const c = r.p.content;
+    award(`[${c.rarity}] ${c.name}`, c.emoji, c.points, c.points >= 500);
+  }
+  if (r.t >= REVEAL_END) {
+    if (r.model) revealHolder.remove(r.model);
+    reveals.shift();
+  }
+}
+
+// 화면 표시(프레임마다): 등장 → 흔들림 → 뚜껑이 열리며 내용물이 튀어나옴
+function renderReveal(dt) {
+  const r = reveals[0];
+  revealRig.visible = !!r;
+  if (!r) return;
+  const R = 0.2;
+  if (!r.model) {
+    r.model = buildCapsule(R, r.p.color, r.p.content.id);
+    revealHolder.add(r.model);
+  }
+  const { top, bottom, band, content } = r.model.userData;
+  const t = r.t;
+  const appear = Math.min(1, t / 0.3), out = THREE.MathUtils.clamp((REVEAL_END - t) / 0.3, 0, 1);
+  revealHolder.scale.setScalar((1 - Math.pow(1 - appear, 3)) * out);
+  revealBackdrop.material.opacity = 0.7 * appear * out;
+  const shake = t < REVEAL_OPEN ? Math.max(0, t - 0.3) : 0;
+  r.model.rotation.z = Math.sin(t * 38) * 0.16 * shake;
+  r.model.rotation.y = t < REVEAL_OPEN ? t * 1.5 : 0;
+  const u = THREE.MathUtils.clamp((t - REVEAL_OPEN) / 0.45, 0, 1), e = 1 - Math.pow(1 - u, 3);
+  top.position.set(0, R * 1.5 * e, -R * 0.6 * e);
+  top.rotation.x = -1.3 * e;
+  bottom.position.y = -R * 1.25 * e;
+  band.visible = u === 0;
+  content.scale.setScalar(1 + 1.5 * e);
+  content.rotation.y += dt * (u > 0 ? 1.8 : 0);
+  content.position.y = u > 0 ? Math.sin(t * 3) * 0.02 : 0;
 }
 
 function limitSpeed(b, max) {
@@ -632,6 +703,7 @@ function limitSpeed(b, max) {
 }
 
 function physicsStep() {
+  stepReveals(STEP);
   updateClawShapes();
   // 줄과 관절의 마찰: 캐리지 기준 흔들림과 회전을 서서히 줄인다
   const cb0 = claw.body, kd = Math.min(1, SWING_DAMP * STEP);
@@ -739,7 +811,7 @@ function gameStep(h) {
       break;
     }
     case 'RELEASE':
-      if (game.t >= 1.6) {
+      if (game.t >= 1.6 && !reveals.length) {   // 캡슐을 여는 중이면 끝날 때까지 기다림
         if (!game.wonThisRound) { toast('아쉬워요… 다시 도전!'); sfx.miss(); }
         if (prizes.length < 10) { fillMachine(16); toast('경품이 보충되었습니다!'); }
         if (game.coins <= 0) gameOver(); else setState('IDLE');
@@ -945,6 +1017,7 @@ function frame() {
   }
   renderClaw();
   if (game.state === 'MENU') cam.taz = Math.sin(clock.elapsedTime * 0.3) * 0.5;
+  renderReveal(dt);
   updateEffects(dt, clock.elapsedTime);
   updateCamera(dt);
   renderer.render(scene, camera);
@@ -953,4 +1026,4 @@ function frame() {
 frame();
 
 // 디버그/테스트용
-window.__game = { game, claw, prizes, input, tryDrop, startGame, cam, gameStep };
+window.__game = { game, claw, prizes, input, tryDrop, startGame, cam, gameStep, reveals, onWin, removePrize };
