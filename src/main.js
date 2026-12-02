@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
-import { randomPrizeType, buildPrizeMesh } from './prizes.js';
+import { makePrize } from './prizes.js';
 import { Sfx } from './audio.js';
 
 // ───────────────────────── 상수 ─────────────────────────
@@ -16,8 +16,14 @@ const OPEN = 0.5, CLOSED = -0.4;
 const HOLD_DEPTH = 0.36;     // 잡힌 인형이 매달리는 깊이
 const START_COINS = 10;
 const STEP = 1 / 60;
-const SWAY_GAIN = 0.4, SWAY_W2 = 30, SWAY_DAMP = 1.0;
-const GRAB_RADIUS = 0.27;
+const ATTACH_Y = 0.3;        // 집게 중심에서 줄이 묶인 지점까지의 높이
+const REST_LEN = RAIL_Y - REST_Y - ATTACH_Y;   // 대기 상태의 줄 길이
+const MAX_LEN = RAIL_Y - MIN_Y - ATTACH_Y;     // 다 풀었을 때의 줄 길이
+const CLAW_MASS = 0.8;
+const CARRIAGE_ACCEL = 2.8;
+const SWING_DAMP = 3;
+const PRIZE_COUNT = 46;
+const GRAB_RADIUS = 0.3;
 const nextStrongAt = () => 5 + Math.floor(Math.random() * 6);   // 5~10판 실패 후 강한 집게
 const MOVE_TIME = 15;        // 조작 제한 시간(초): 첫 조작부터 카운트, 끝나면 자동으로 내려감
 
@@ -72,7 +78,7 @@ scene.add(cyanLight);
 const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) });
 world.broadphase = new CANNON.SAPBroadphase(world);
 world.solver.iterations = 14;
-world.defaultContactMaterial.friction = 0.55;
+world.defaultContactMaterial.friction = 0.7;
 world.defaultContactMaterial.restitution = 0.12;
 
 function mat(color, opts = {}) {
@@ -264,12 +270,19 @@ const deco = buildCabinet();
 buildRoom();
 
 // ───────────────────────── 집게 ─────────────────────────
+// 집게는 줄에 매달린 실제 강체다. 캐리지가 움직이면 흔들리고,
+// 내려가다 인형에 걸리면 기울며, 줄이 느슨해지면 내려앉은 것으로 본다.
 const claw = {
-  x: HOME.x, z: HOME.z, y: REST_Y, theta: OPEN, thetaTarget: OPEN,
-  px: HOME.x, pz: HOME.z,          // 흔들림이 반영된 실제 집게 위치
-  sway: { x: 0, z: 0, vx: 0, vz: 0, lx: HOME.x, lz: HOME.z, lvx: 0, lvz: 0 },
-  group: new THREE.Group(), swings: [], parts: [], held: null, constraint: null,
+  x: HOME.x, z: HOME.z, vx: 0, vz: 0,        // 캐리지(레일 위 이동부)
+  rope: REST_LEN, ropeRate: 0, ropeDist: REST_LEN, slackT: 0,
+  theta: OPEN, thetaTarget: OPEN, shapeTheta: null,
+  group: new THREE.Group(), swings: [], fingers: [], held: null, constraint: null,
 };
+const SEGS = [
+  { len: Math.hypot(0.2, 0.2), w: 0.05, mid: [0.1, -0.1], rot: Math.atan2(-0.2, 0.2) },
+  { len: Math.hypot(0.1, 0.28), w: 0.075, mid: [0.15, -0.34], rot: Math.atan2(-0.28, -0.1) },
+];
+const TIP = [0.1, -0.48];
 
 function buildClaw() {
   const chrome = mat(0xe8ecf5, { roughness: 0.18, metalness: 0.95 });
@@ -284,17 +297,14 @@ function buildClaw() {
   neck.position.y = 0.2;
   for (const m of [hub, cap, neck]) g.add(m);   // 집게는 그림자를 드리우지 않음 (조준 힌트 방지)
 
-  const hubBody = new CANNON.Body({
-    type: CANNON.Body.KINEMATIC, shape: new CANNON.Sphere(0.12),
-    collisionFilterGroup: G_CLAW, collisionFilterMask: G_PRIZE,
+  const body = new CANNON.Body({
+    mass: CLAW_MASS, position: new CANNON.Vec3(HOME.x, REST_Y, HOME.z),
+    linearDamping: 0.3, angularDamping: 0.75,
+    collisionFilterGroup: G_CLAW, collisionFilterMask: G_PRIZE | G_STATIC,
   });
-  world.addBody(hubBody);
-  claw.hubBody = hubBody;
+  body.addShape(new CANNON.Sphere(0.12));
+  claw.body = body;
 
-  const segs = [
-    { len: Math.hypot(0.2, 0.2), w: 0.05, mid: [0.1, -0.1], rot: Math.atan2(-0.2, 0.2) },
-    { len: Math.hypot(0.1, 0.28), w: 0.075, mid: [0.15, -0.34], rot: Math.atan2(-0.28, -0.1) },
-  ];
   for (let i = 0; i < 3; i++) {
     const a = (i / 3) * Math.PI * 2 + Math.PI / 6;
     const pivot = new THREE.Group();
@@ -304,87 +314,147 @@ function buildClaw() {
     pivot.add(swing);
     g.add(pivot);
     claw.swings.push(swing);
-    for (const s of segs) {
+    const finger = { a, pivot: pivot.position.clone(), shapes: [] };
+    for (const s of SEGS) {
       const m = new THREE.Mesh(new THREE.BoxGeometry(s.len, 0.035, s.w), chrome);
       m.position.set(s.mid[0], s.mid[1], 0);
       m.rotation.z = s.rot;
       swing.add(m);
-      const body = new CANNON.Body({
-        type: CANNON.Body.KINEMATIC,
-        shape: new CANNON.Box(new CANNON.Vec3(s.len / 2, 0.0175, s.w / 2)),
-        collisionFilterGroup: G_CLAW, collisionFilterMask: G_PRIZE,
-      });
-      world.addBody(body);
-      claw.parts.push({ mesh: m, body });
+      finger.shapes.push(body.shapes.length);
+      body.addShape(new CANNON.Box(new CANNON.Vec3(s.len / 2, 0.028, s.w / 2)));
     }
     const tip = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), red);
-    tip.position.set(0.1, -0.48, 0);
+    tip.position.set(TIP[0], TIP[1], 0);
     swing.add(tip);
+    finger.shapes.push(body.shapes.length);
+    body.addShape(new CANNON.Sphere(0.045));
+    claw.fingers.push(finger);
   }
+  world.addBody(body);
 
   // 갠트리 이동부 + 줄
   const dark = mat(0x3a3f55, { roughness: 0.4, metalness: 0.7 });
   claw.bridge = box(HALF * 2 - 0.1, 0.07, 0.1, chrome, 0, RAIL_Y, 0);
   claw.carriage = box(0.26, 0.14, 0.26, dark, 0, RAIL_Y, 0);
-  claw.rope = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 1, 6), dark);
-  scene.add(claw.rope);
+  claw.ropeMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 1, 6), dark);
+  scene.add(claw.ropeMesh);
 }
 buildClaw();
 
 const _v = new THREE.Vector3(), _q = new THREE.Quaternion(), _down = new THREE.Vector3(0, -1, 0);
-// 집게 메시 → 키네마틱 바디. teleport=false면 속도로 이동시켜 접촉이 자연스럽게 풀림.
-function syncClaw(teleport) {
-  claw.group.position.set(claw.px, claw.y, claw.pz);
-  for (const s of claw.swings) s.rotation.z = claw.theta;
-  claw.group.updateMatrixWorld(true);
-  const move = (body, p) => {
-    if (teleport) { body.position.set(p.x, p.y, p.z); body.velocity.set(0, 0, 0); }
-    else body.velocity.set((p.x - body.position.x) / STEP, (p.y - body.position.y) / STEP, (p.z - body.position.z) / STEP);
-  };
-  move(claw.hubBody, claw.group.position);
-  for (const { mesh, body } of claw.parts) {
-    mesh.getWorldPosition(_v);
-    mesh.getWorldQuaternion(_q);
-    move(body, _v);
-    body.quaternion.set(_q.x, _q.y, _q.z, _q.w);
+const _qy = new THREE.Quaternion(), _qz = new THREE.Quaternion();
+const AXIS_Y = new THREE.Vector3(0, 1, 0), AXIS_Z = new THREE.Vector3(0, 0, 1);
+
+// 손가락 각도(theta)에 맞춰 집게 강체 안의 충돌 모양들을 옮긴다
+function updateClawShapes() {
+  if (claw.shapeTheta === claw.theta) return;
+  claw.shapeTheta = claw.theta;
+  const b = claw.body;
+  _qz.setFromAxisAngle(AXIS_Z, claw.theta);
+  for (const f of claw.fingers) {
+    _qy.setFromAxisAngle(AXIS_Y, -f.a);
+    SEGS.forEach((s, k) => {
+      const idx = f.shapes[k];
+      _v.set(s.mid[0], s.mid[1], 0).applyQuaternion(_qz).applyQuaternion(_qy).add(f.pivot);
+      b.shapeOffsets[idx].set(_v.x, _v.y, _v.z);
+      _q.setFromAxisAngle(AXIS_Z, claw.theta + s.rot).premultiply(_qy);
+      b.shapeOrientations[idx].set(_q.x, _q.y, _q.z, _q.w);
+    });
+    _v.set(TIP[0], TIP[1], 0).applyQuaternion(_qz).applyQuaternion(_qy).add(f.pivot);
+    b.shapeOffsets[f.shapes[2]].set(_v.x, _v.y, _v.z);
   }
-  claw.bridge.position.z = claw.z;
-  claw.carriage.position.set(claw.x, RAIL_Y, claw.z);
-  const top = RAIL_Y - 0.05, bottom = claw.y + 0.28;
-  _v.set(claw.px - claw.x, bottom - top, claw.pz - claw.z);
-  claw.rope.position.set((claw.x + claw.px) / 2, (top + bottom) / 2, (claw.z + claw.pz) / 2);
-  claw.rope.scale.y = Math.max(0.001, _v.length());
-  claw.rope.quaternion.setFromUnitVectors(_down, _v.normalize());
+  b.updateBoundingRadius();
+  b.aabbNeedsUpdate = true;
 }
 
-// ───────────────────────── 인형 ─────────────────────────
+// 줄: 캐리지와 집게 꼭대기를 잇는, 당겨질 때만 힘을 주는 구속 (느슨해질 수 있음)
+const ATTACH = new CANNON.Vec3(0, ATTACH_Y, 0);
+const _r = new CANNON.Vec3(), _n = new CANNON.Vec3(), _t = new CANNON.Vec3(), _t2 = new CANNON.Vec3(), _imp = new CANNON.Vec3();
+function applyRope() {
+  const b = claw.body;
+  b.quaternion.vmult(ATTACH, _r);
+  _n.set(b.position.x + _r.x - claw.x, b.position.y + _r.y - RAIL_Y, b.position.z + _r.z - claw.z);
+  const dist = _n.length();
+  claw.ropeDist = dist;
+  if (dist <= claw.rope || dist < 1e-6) return;
+  _n.scale(1 / dist, _n);
+  // 줄 방향으로 멀어지는 속도 (캐리지 속도 기준)
+  b.angularVelocity.cross(_r, _t);
+  const vn = (b.velocity.x + _t.x - claw.vx) * _n.x + (b.velocity.y + _t.y) * _n.y + (b.velocity.z + _t.z - claw.vz) * _n.z;
+  // 줄이 풀리거나 감기는 속도(ropeRate)만큼은 따라 움직이도록 허용
+  const target = claw.ropeRate - Math.min(0.3 * (dist - claw.rope) / STEP, 3);
+  if (vn <= target) return;
+  _r.cross(_n, _t);
+  b.invInertiaWorld.vmult(_t, _t2);
+  _t2.cross(_r, _t);
+  const k = b.invMass + _t.dot(_n);
+  _n.scale((target - vn) / k, _imp);
+  b.applyImpulse(_imp, _r);
+}
+
+function resetClaw() {
+  const b = claw.body;
+  Object.assign(claw, { x: HOME.x, z: HOME.z, vx: 0, vz: 0, rope: REST_LEN, slackT: 0, theta: OPEN, thetaTarget: OPEN });
+  b.position.set(HOME.x, REST_Y, HOME.z);
+  b.quaternion.set(0, 0, 0, 1);
+  b.velocity.setZero();
+  b.angularVelocity.setZero();
+  updateClawShapes();
+}
+
+// 물리 → 화면
+function renderClaw() {
+  const b = claw.body;
+  claw.group.position.copy(b.position);
+  claw.group.quaternion.copy(b.quaternion);
+  for (const s of claw.swings) s.rotation.z = claw.theta;
+  claw.bridge.position.z = claw.z;
+  claw.carriage.position.set(claw.x, RAIL_Y, claw.z);
+  b.quaternion.vmult(ATTACH, _r);
+  const top = RAIL_Y - 0.05;
+  _v.set(b.position.x + _r.x - claw.x, b.position.y + _r.y - top, b.position.z + _r.z - claw.z);
+  claw.ropeMesh.position.set(claw.x + _v.x / 2, top + _v.y / 2, claw.z + _v.z / 2);
+  claw.ropeMesh.scale.y = Math.max(0.001, _v.length());
+  claw.ropeMesh.quaternion.setFromUnitVectors(_down, _v.normalize());
+}
+
+// ───────────────────────── 경품 ─────────────────────────
 const prizes = [];
 let settling = false;
+let heap = { x: 0.3, z: -0.3 };
 
+// 일부는 한곳에 몰아서 떨어뜨려 더미가 생기게 한다
 function spawnPoint(y) {
   for (;;) {
-    const x = (Math.random() * 2 - 1) * 1.15, z = (Math.random() * 2 - 1) * 1.15;
-    if (x < -CHUTE + 0.35 && z > CHUTE - 0.35) continue;   // 배출구 근처 제외
+    let x, z;
+    if (Math.random() < 0.65) {
+      const a = Math.random() * 6.283, d = Math.random() * 0.4;
+      x = heap.x + Math.cos(a) * d; z = heap.z + Math.sin(a) * d;
+    } else {
+      x = (Math.random() * 2 - 1) * 1.1; z = (Math.random() * 2 - 1) * 1.1;
+    }
+    if (Math.abs(x) > 1.1 || Math.abs(z) > 1.1) continue;
+    if (x < -CHUTE + 0.4 && z > CHUTE - 0.4) continue;   // 배출구 근처 제외
     return new CANNON.Vec3(x, y, z);
   }
 }
 
 function spawnPrize(y) {
-  const type = randomPrizeType();
-  const r = type.r[0] + Math.random() * (type.r[1] - type.r[0]);
-  const mesh = buildPrizeMesh(type, r);
-  scene.add(mesh);
+  const def = makePrize();
+  scene.add(def.mesh);
   const body = new CANNON.Body({
-    mass: type.single ? 0.35 : 0.25,
+    mass: def.mass,
     position: spawnPoint(y),
-    linearDamping: 0.12, angularDamping: 0.55,
+    linearDamping: 0.15, angularDamping: 0.8,   // 봉제 인형은 잘 구르지 않는다
     collisionFilterGroup: G_PRIZE, collisionFilterMask: G_STATIC | G_PRIZE | G_CLAW,
   });
-  body.addShape(new CANNON.Sphere(r));
-  if (!type.single) body.addShape(new CANNON.Sphere(r * 0.72), new CANNON.Vec3(0, r * 1.05, 0));
+  for (const s of def.shapes) {
+    const shape = s.kind === 'box' ? new CANNON.Box(new CANNON.Vec3(...s.half)) : new CANNON.Sphere(s.r);
+    body.addShape(shape, new CANNON.Vec3(...s.pos));
+  }
   body.quaternion.setFromEuler(Math.random() * 6.28, Math.random() * 6.28, Math.random() * 6.28);
   world.addBody(body);
-  const p = { type, r, mesh, body, grip: new CANNON.Vec3(0, type.single ? 0 : r * 0.35, 0) };
+  const p = { ...def, body, grip: new CANNON.Vec3(...def.grip) };
   prizes.push(p);
   return p;
 }
@@ -396,14 +466,22 @@ function removePrize(p) {
 }
 
 function fillMachine(count) {
-  for (let i = 0; i < count; i++) spawnPrize(0.5 + (i % 9) * 0.23 + Math.random() * 0.15);
+  heap = { x: Math.random() * 1.2 - 0.3, z: Math.random() * 1.2 - 0.8 };
+  for (let i = 0; i < count; i++) spawnPrize(0.5 + (i % 10) * 0.2 + Math.random() * 0.12);
+}
+
+function settle(steps) {
+  settling = true;
+  for (let i = 0; i < steps; i++) physicsStep();
+  settling = false;
 }
 
 // ───────────────────────── 게임 상태 ─────────────────────────
 const game = {
   state: 'MENU', t: 0, coins: START_COINS, score: 0,
   best: Number(localStorage.getItem('claw-best') || 0),
-  wonThisRound: 0, sinceWin: 0, strongAt: nextStrongAt(), timeLeft: MOVE_TIME, timing: false, slipAt: Infinity, grabTime: 0, grabTried: false,
+  wonThisRound: 0, sinceWin: 0, strongAt: nextStrongAt(), timeLeft: MOVE_TIME, timing: false,
+  slipAt: Infinity, slipAtTop: false, grabTime: 0, grabTried: false,
   pendingMask: [], collected: [],
 };
 const input = { up: false, down: false, left: false, right: false };
@@ -427,15 +505,12 @@ function toast(text, win = false, ms = 1600) {
 function setState(s) { game.state = s; game.t = 0; updateHud(); }
 
 function startGame() {
-  while (prizes.length) removePrize(prizes[0]);
   releaseHeld();
-  Object.assign(claw, { x: HOME.x, z: HOME.z, px: HOME.x, pz: HOME.z, y: REST_Y, theta: OPEN, thetaTarget: OPEN });
-  Object.assign(claw.sway, { x: 0, z: 0, vx: 0, vz: 0, lx: HOME.x, lz: HOME.z, lvx: 0, lvz: 0 });
-  syncClaw(true);
-  fillMachine(30);
-  settling = true;
-  for (let i = 0; i < 240; i++) physicsStep();
-  settling = false;
+  game.pendingMask.length = 0;
+  while (prizes.length) removePrize(prizes[0]);
+  resetClaw();
+  fillMachine(PRIZE_COUNT);
+  settle(420);
   Object.assign(game, { coins: START_COINS, score: 0, wonThisRound: 0, collected: [], sinceWin: 0, strongAt: nextStrongAt(), timing: false });
   $('collection').innerHTML = '';
   $('overlay').classList.add('hidden');
@@ -452,36 +527,24 @@ function tryDrop() {
   game.wonThisRound = 0;
   game.grabTried = false;
   game.slipAt = Infinity;
+  claw.slackT = 0;
   sfx.coin();
   btnPress = 1;
   setState('DROP');
-}
-
-const ray = new CANNON.Ray();
-const rayResult = new CANNON.RaycastResult();
-function rayDown(x, y, z, len) {
-  rayResult.reset();
-  ray.from.set(x, y, z);
-  ray.to.set(x, y - len, z);
-  ray.intersectWorld(world, { mode: CANNON.Ray.CLOSEST, result: rayResult, skipBackfaces: true, collisionFilterMask: G_PRIZE | G_STATIC });
-  return rayResult.hasHit ? rayResult.distance : Infinity;
-}
-// 허브 바로 아래에 인형이 닿았는지 (중앙 + 주변 4점)
-function hubTouching() {
-  const pts = [[0, 0], [0.09, 0], [-0.09, 0], [0, 0.09], [0, -0.09]];
-  return pts.some(([dx, dz]) => rayDown(claw.px + dx, claw.y, claw.pz + dz, 0.24) < 0.24);
 }
 
 function gripAngle(r) {
   return Math.asin(THREE.MathUtils.clamp((0.8 * r - 0.18) / 0.48, -0.6, 0.6));
 }
 
+const _local = new CANNON.Vec3();
 function tryGrab() {
+  // 집게가 기울어 있을 수 있으므로 집게 기준 좌표로 판정
   let best = null, bestScore = Infinity;
   for (const p of prizes) {
-    const dx = p.body.position.x - claw.px, dz = p.body.position.z - claw.pz;
-    const d = Math.hypot(dx, dz), dy = claw.y - p.body.position.y;
-    if (d > GRAB_RADIUS || dy < 0.12 || dy > 0.8) continue;
+    claw.body.pointToLocalFrame(p.body.pointToWorldFrame(p.grip), _local);
+    const d = Math.hypot(_local.x, _local.z), dy = -_local.y;
+    if (d > GRAB_RADIUS || dy < 0.1 || dy > 0.8) continue;
     const score = d + Math.abs(dy - 0.45) * 0.3;
     if (score < bestScore) { bestScore = score; best = { p, d }; }
   }
@@ -492,19 +555,24 @@ function tryGrab() {
   const q = 1 - d / GRAB_RADIUS;
   const strong = game.sinceWin >= game.strongAt;
   let hold = strong ? (q > 0.3 ? 0.93 : 0.3) : 0.14 * q;
-  if (p.type.single) hold *= 0.7;
+  if (p.jackpot) hold *= 0.7;
+  if (p.jumbo) hold *= 0.75;
 
   // 현재 위치 그대로 붙잡은 뒤 집게 중심으로 서서히 끌어당김
-  const wp = p.body.pointToWorldFrame(p.grip);
-  const pivotA = new CANNON.Vec3(wp.x - claw.px, wp.y - claw.y, wp.z - claw.pz);
-  claw.constraint = new CANNON.PointToPointConstraint(claw.hubBody, pivotA, p.body, p.grip, 60);
+  const pivotA = new CANNON.Vec3();
+  claw.body.pointToLocalFrame(p.body.pointToWorldFrame(p.grip), pivotA);
+  claw.constraint = new CANNON.PointToPointConstraint(claw.body, pivotA, p.body, p.grip, 40);
   world.addConstraint(claw.constraint);
   p.body.collisionFilterMask = G_STATIC | G_PRIZE;
   claw.held = p;
-  claw.thetaTarget = gripAngle(p.r);
+  claw.thetaTarget = gripAngle(p.gripR);
   game.grabTime = 0;
   // 놓칠 때는 들어 올리는 도중이거나, 꼭대기에서 덜컹하며 출발한 직후
-  game.slipAt = Math.random() < hold ? Infinity : (Math.random() < 0.45 ? 0.5 + Math.random() * 1.0 : 1.75 + Math.random() * 0.9);
+  // (시간은 들어 올리기 시작한 뒤부터 잰다)
+  game.slipAtTop = false;
+  if (Math.random() < hold) game.slipAt = Infinity;
+  else if (Math.random() < 0.45) game.slipAt = 0.5 + Math.random() * 0.9;
+  else { game.slipAt = Infinity; game.slipAtTop = true; }
   sfx.grab();
 }
 
@@ -516,30 +584,68 @@ function releaseHeld() {
   claw.constraint = null;
 }
 
+// 잡은 경품은 집게 중심 아래로 끌려와 매달린다. 쥐는 힘이 빠지면 점점 처지다가 빠지고,
+// 힘이 충분해도 다른 경품에 걸려 크게 벌어지면 뜯겨 나간다.
+const _pa = new CANNON.Vec3(), _pb = new CANNON.Vec3();
+function updateGrip(h) {
+  if (!claw.held) return;
+  const p = claw.held, c = claw.constraint;
+  const lifting = game.state === 'LIFT' || game.state === 'RETURN';
+  if (lifting) game.grabTime += h;
+  const fade = THREE.MathUtils.clamp((game.slipAt - game.grabTime) / 0.45, 0, 1);   // 놓치기 직전 0.45초 동안 힘이 빠짐
+  const a = c.pivotA, k = Math.min(1, 5 * h);
+  a.x += (0 - a.x) * k; a.z += (0 - a.z) * k;
+  a.y += (-(HOLD_DEPTH + (1 - fade) * 0.16) - a.y) * k;
+  if (fade < 1) claw.thetaTarget = gripAngle(p.gripR) + (1 - fade) * 0.25;         // 손가락이 벌어지며 처진다
+
+  claw.body.pointToWorldFrame(c.pivotA, _pa);
+  p.body.pointToWorldFrame(c.pivotB, _pb);
+  const snagged = lifting && _pa.distanceTo(_pb) > 0.3;
+  if (fade === 0 || snagged) {
+    releaseHeld();
+    game.slipAt = Infinity;
+    sfx.slip();
+    toast('앗, 미끄러졌어요!');
+  }
+}
+
 function onWin(p) {
-  game.score += p.type.points;
+  game.score += p.points;
   game.wonThisRound++;
   game.sinceWin = 0;
   game.strongAt = nextStrongAt();
-  game.collected.push(p.type.emoji);
+  game.collected.push(p.emoji);
   const s = document.createElement('span');
-  s.textContent = p.type.emoji;
+  s.textContent = p.emoji;
   $('collection').appendChild(s);
   if (game.score > game.best) { game.best = game.score; localStorage.setItem('claw-best', game.best); }
-  toast(`${p.type.emoji} ${p.type.name} 획득! +${p.type.points}점`, true, 2200);
-  p.type.single ? sfx.jackpot() : sfx.win();
+  toast(`${p.emoji} ${p.name} 획득! +${p.points}점`, true, 2200);
+  p.jackpot ? sfx.jackpot() : sfx.win();
   burstConfetti();
   flash = 2.2;
   updateHud();
 }
 
+function limitSpeed(b, max) {
+  const sp = b.velocity.length();
+  if (sp > max) b.velocity.scale(max / sp, b.velocity);
+}
+
 function physicsStep() {
-  syncClaw(false);
+  updateClawShapes();
+  // 줄과 관절의 마찰: 캐리지 기준 흔들림과 회전을 서서히 줄인다
+  const cb0 = claw.body, kd = Math.min(1, SWING_DAMP * STEP);
+  cb0.velocity.x += (claw.vx - cb0.velocity.x) * kd;
+  cb0.velocity.z += (claw.vz - cb0.velocity.z) * kd;
+  cb0.angularVelocity.scale(1 - Math.min(1, 2 * SWING_DAMP * STEP), cb0.angularVelocity);
+  applyRope();
   world.step(STEP);
+  const cb = claw.body;
+  limitSpeed(cb, 6);
+  if (!(Math.abs(cb.position.x) < 3 && Math.abs(cb.position.z) < 3 && cb.position.y > -1 && cb.position.y < 4)) resetClaw();
   for (let i = prizes.length - 1; i >= 0; i--) {
     const p = prizes[i], b = p.body;
-    const sp = b.velocity.length();
-    if (sp > 7) b.velocity.scale(7 / sp, b.velocity);   // 끼임으로 인한 튕김 방지
+    limitSpeed(b, 7);   // 끼임으로 인한 튕김 방지
     if (b.position.y < -0.5 || b.position.y > HEIGHT + 1) {
       if (settling || game.state === 'MENU' || b.position.y > 0) {                // 초기 배치 중이거나 이탈 → 다시 떨어뜨림
         b.position.copy(spawnPoint(1.5));
@@ -553,18 +659,30 @@ function physicsStep() {
   }
 }
 
+// 캐리지를 목표 속도로 부드럽게 가속 (급정지하면 집게가 크게 흔들린다)
+function driveCarriage(tvx, tvz, h) {
+  const step = CARRIAGE_ACCEL * h;
+  claw.vx += THREE.MathUtils.clamp(tvx - claw.vx, -step, step);
+  claw.vz += THREE.MathUtils.clamp(tvz - claw.vz, -step, step);
+  const nx = THREE.MathUtils.clamp(claw.x + claw.vx * h, -LIMIT, LIMIT);
+  const nz = THREE.MathUtils.clamp(claw.z + claw.vz * h, -LIMIT, LIMIT);
+  claw.vx = (nx - claw.x) / h; claw.vz = (nz - claw.z) / h;
+  claw.x = nx; claw.z = nz;
+}
+
 function gameStep(h) {
   game.t += h;
   const moving = { v: false, freq: 70 };
+  let tvx = 0, tvz = 0;
+  claw.ropeRate = 0;
 
   switch (game.state) {
     case 'IDLE': {
       const dx = (input.right ? 1 : 0) - (input.left ? 1 : 0);
       const dz = (input.down ? 1 : 0) - (input.up ? 1 : 0);
       if (dx || dz) {
-        const n = 1.25 * h / Math.hypot(dx, dz);
-        claw.x = THREE.MathUtils.clamp(claw.x + dx * n, -LIMIT, LIMIT);
-        claw.z = THREE.MathUtils.clamp(claw.z + dz * n, -LIMIT, LIMIT);
+        const n = 1.2 / Math.hypot(dx, dz);
+        tvx = dx * n; tvz = dz * n;
         moving.v = true;
         if (!game.timing) { game.timing = true; game.timeLeft = MOVE_TIME; $('timer').classList.add('show'); }
       }
@@ -581,54 +699,56 @@ function gameStep(h) {
       break;
     }
     case 'DROP':
-      claw.y -= 1.1 * h;
+      // 줄을 풀어 내린다. 줄이 느슨해지면(=무언가에 얹힘) 멈춘다.
+      claw.ropeRate = Math.min(1.1, game.t * 4);
+      claw.rope = Math.min(MAX_LEN, claw.rope + claw.ropeRate * h);
       moving.v = true; moving.freq = 95;
-      if (claw.y <= MIN_Y || hubTouching()) {
-        claw.y = Math.max(claw.y, MIN_Y);
+      // (내리기 시작한 직후엔 집게가 줄보다 늦게 떨어져 잠깐 느슨해 보이므로 제외)
+      claw.slackT = game.t > 0.4 && claw.rope - claw.ropeDist > 0.035 ? claw.slackT + h : 0;
+      if (claw.slackT > 0.04 || claw.rope >= MAX_LEN) {
+        claw.rope = Math.min(claw.rope, claw.ropeDist + 0.03);   // 남는 줄을 감아 집게가 완전히 쓰러지지 않게 한다
         claw.thetaTarget = CLOSED;
         sfx.clamp();
         setState('CLOSE');
       }
       break;
     case 'CLOSE':
-      if (!game.grabTried && game.t >= 0.28) { game.grabTried = true; tryGrab(); }
-      if (game.t >= 0.75) setState('LIFT');
+      if (!game.grabTried && game.t >= 0.3) { game.grabTried = true; tryGrab(); }
+      if (game.t >= 0.8) setState('LIFT');
       break;
     case 'LIFT':
-      claw.y = Math.min(REST_Y, claw.y + 1.0 * h);
+      claw.ropeRate = -1.0;
+      claw.rope = Math.max(REST_LEN, claw.rope - 1.0 * h);
       moving.v = true; moving.freq = 110;
-      if (claw.y >= REST_Y) setState('RETURN');
+      if (claw.rope <= REST_LEN) {
+        if (claw.held && game.slipAtTop) game.slipAt = game.grabTime + 0.5 + Math.random() * 0.3;   // 꼭대기에서 덜컹
+        setState('RETURN');
+      }
       break;
     case 'RETURN': {
       const dx = HOME.x - claw.x, dz = HOME.z - claw.z, d = Math.hypot(dx, dz);
-      const s = 1.3 * h;
       moving.v = true;
-      if (d <= s) { claw.x = HOME.x; claw.z = HOME.z; setState('RELEASE'); claw.thetaTarget = OPEN; releaseHeld(); }
-      else { claw.x += dx / d * s; claw.z += dz / d * s; }
+      if (d < 0.015) {
+        // 도착 후 흔들림이 잦아들면(최대 1.2초) 놓는다
+        const b = claw.body, off = Math.hypot(b.position.x - claw.x, b.position.z - claw.z);
+        claw.slackT += h;
+        if (claw.slackT > 1.2 || (off < 0.05 && b.velocity.length() < 0.25)) { setState('RELEASE'); claw.thetaTarget = OPEN; releaseHeld(); }
+      } else claw.slackT = 0;
+      if (d < 0.015) break;
+      { const sp = Math.min(1.3, d * 5 + 0.1); tvx = dx / d * sp; tvz = dz / d * sp; }
       break;
     }
     case 'RELEASE':
-      if (game.t >= 1.5) {
+      if (game.t >= 1.6) {
         if (!game.wonThisRound) { toast('아쉬워요… 다시 도전!'); sfx.miss(); }
-        if (prizes.length < 8) { fillMachine(14); toast('인형이 보충되었습니다!'); }
+        if (prizes.length < 10) { fillMachine(16); toast('경품이 보충되었습니다!'); }
         if (game.coins <= 0) gameOver(); else setState('IDLE');
       }
       break;
   }
 
-  // 잡은 인형: 집게 중심으로 당기기 + 미끄러짐 판정
-  if (claw.held) {
-    game.grabTime += h;
-    const a = claw.constraint.pivotA, k = Math.min(1, 5 * h);
-    a.x += (0 - a.x) * k; a.z += (0 - a.z) * k; a.y += (-HOLD_DEPTH - a.y) * k;
-    if (game.grabTime >= game.slipAt && (game.state === 'LIFT' || game.state === 'RETURN')) {
-      releaseHeld();
-      claw.thetaTarget = -0.05;
-      game.slipAt = Infinity;
-      sfx.slip();
-      toast('앗, 미끄러졌어요!');
-    }
-  }
+  driveCarriage(tvx, tvz, h);
+  updateGrip(h);
   for (let i = game.pendingMask.length - 1; i >= 0; i--) {
     const m = game.pendingMask[i];
     if ((m.t -= h) <= 0) { m.body.collisionFilterMask = G_STATIC | G_PRIZE | G_CLAW; game.pendingMask.splice(i, 1); }
@@ -637,19 +757,6 @@ function gameStep(h) {
   // 집게 손가락 각도
   const dth = claw.thetaTarget - claw.theta, ms = 2.6 * h;
   claw.theta += THREE.MathUtils.clamp(dth, -ms, ms);
-
-  // 줄에 매달린 집게의 흔들림: 캐리지가 가속·정지할 때 반대로 출렁임
-  const w = claw.sway;
-  const cvx = (claw.x - w.lx) / h, cvz = (claw.z - w.lz) / h;
-  const ax = (cvx - w.lvx) / h, az = (cvz - w.lvz) / h;
-  w.vx += (-ax * SWAY_GAIN - SWAY_W2 * w.x - SWAY_DAMP * w.vx) * h;
-  w.vz += (-az * SWAY_GAIN - SWAY_W2 * w.z - SWAY_DAMP * w.vz) * h;
-  w.x += w.vx * h; w.z += w.vz * h;
-  Object.assign(w, { lx: claw.x, lz: claw.z, lvx: cvx, lvz: cvz });
-  const depth = (RAIL_Y - claw.y) / (RAIL_Y - REST_Y);   // 줄이 길수록 크게 흔들림
-  const lim = HALF - 0.3;
-  claw.px = THREE.MathUtils.clamp(claw.x + w.x * Math.min(depth, 2.5), -lim, lim);
-  claw.pz = THREE.MathUtils.clamp(claw.z + w.z * Math.min(depth, 2.5), -lim, lim);
 
   sfx.setMotor(moving.v, moving.freq);
   physicsStep();
@@ -818,11 +925,9 @@ canvas.addEventListener('wheel', (e) => {
 
 // ───────────────────────── 메인 루프 ─────────────────────────
 // 메뉴 뒤에 보일 초기 배치
-syncClaw(true);
-fillMachine(30);
-settling = true;
-for (let i = 0; i < 240; i++) physicsStep();
-settling = false;
+resetClaw();
+fillMachine(PRIZE_COUNT);
+settle(420);
 updateHud();
 
 const clock = new THREE.Clock();
@@ -838,6 +943,7 @@ function frame() {
     p.mesh.position.copy(p.body.position);
     p.mesh.quaternion.copy(p.body.quaternion);
   }
+  renderClaw();
   if (game.state === 'MENU') cam.taz = Math.sin(clock.elapsedTime * 0.3) * 0.5;
   updateEffects(dt, clock.elapsedTime);
   updateCamera(dt);
@@ -847,4 +953,4 @@ function frame() {
 frame();
 
 // 디버그/테스트용
-window.__game = { game, claw, prizes, input, tryDrop, startGame, cam };
+window.__game = { game, claw, prizes, input, tryDrop, startGame, cam, gameStep };
