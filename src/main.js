@@ -517,9 +517,7 @@ function releaseHeld() {
 }
 
 function onWin(p) {
-  const bonus = 1 + (p.type.bonusCoins || 0);
   game.score += p.type.points;
-  game.coins += bonus;
   game.wonThisRound++;
   game.sinceWin = 0;
   game.strongAt = nextStrongAt();
@@ -528,7 +526,7 @@ function onWin(p) {
   s.textContent = p.type.emoji;
   $('collection').appendChild(s);
   if (game.score > game.best) { game.best = game.score; localStorage.setItem('claw-best', game.best); }
-  toast(`${p.type.emoji} ${p.type.name} 획득! +${p.type.points}점 · 코인 +${bonus}`, true, 2200);
+  toast(`${p.type.emoji} ${p.type.name} 획득! +${p.type.points}점`, true, 2200);
   p.type.single ? sfx.jackpot() : sfx.win();
   burstConfetti();
   flash = 2.2;

@@ -119,7 +119,7 @@ export const PRIZE_TYPES = [
   { id: 'duck', name: '오리', emoji: '🐥', points: 100, weight: 4, r: [0.21, 0.24], colors: [0xffd83a] },
   { id: 'penguin', name: '펭귄', emoji: '🐧', points: 150, weight: 3, r: [0.23, 0.27], colors: [0x232a45, 0x35508a] },
   { id: 'frog', name: '개구리', emoji: '🐸', points: 150, weight: 3, r: [0.22, 0.25], colors: [0x62c24a, 0x3fae8a] },
-  { id: 'capsule', name: '황금 캡슐', emoji: '🌟', points: 500, weight: 1.2, r: [0.17, 0.19], colors: [0xffc928], single: true, bonusCoins: 2 },
+  { id: 'capsule', name: '황금 캡슐', emoji: '🌟', points: 500, weight: 1.2, r: [0.17, 0.19], colors: [0xffc928], single: true },
 ];
 
 const totalWeight = PRIZE_TYPES.reduce((s, t) => s + t.weight, 0);
