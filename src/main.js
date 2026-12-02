@@ -35,7 +35,8 @@ const sfx = new Sfx();
 // ───────────────────────── 렌더러 / 씬 ─────────────────────────
 const canvas = $('scene');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+const MAX_DPR = Math.min(window.devicePixelRatio, 1.5);
+renderer.setPixelRatio(MAX_DPR);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -59,7 +60,7 @@ scene.add(new THREE.HemisphereLight(0xfff0ff, 0x402060, 1.1));
 const sun = new THREE.DirectionalLight(0xffffff, 2.2);
 sun.position.set(0, 9, 0.01);
 sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.mapSize.set(1024, 1024);
 Object.assign(sun.shadow.camera, { left: -2, right: 2, top: 2, bottom: -2, near: 1, far: 12 });
 sun.shadow.bias = -0.0005;
 sun.shadow.normalBias = 0.02;
@@ -462,6 +463,7 @@ function spawnPrize(y) {
 function removePrize(p) {
   world.removeBody(p.body);
   scene.remove(p.mesh);
+  p.mesh.traverse((o) => { if (o.isMesh && o.geometry.attributes.color) o.geometry.dispose(); });   // 합쳐 만든 전용 지오메트리 해제
   prizes.splice(prizes.indexOf(p), 1);
 }
 
@@ -1004,13 +1006,30 @@ updateHud();
 
 const clock = new THREE.Clock();
 let acc = 0;
+
+// 느린 기기에서는 해상도 → 그림자 순으로 품질을 낮춘다
+const quality = { level: 0, frames: 0, time: 0 };
+function autoQuality(dt) {
+  quality.frames++; quality.time += dt;
+  if (quality.frames < 90) return;
+  const avg = quality.time / quality.frames;
+  quality.frames = 0; quality.time = 0;
+  if (avg < 1 / 40 || quality.level >= 2 || document.hidden) return;
+  quality.level++;
+  if (quality.level === 1) renderer.setPixelRatio(1);
+  else { renderer.shadowMap.enabled = false; scene.traverse((o) => { if (o.material) o.material.needsUpdate = true; }); }
+  resize();
+}
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.1);
   acc += dt;
-  while (acc >= STEP) {
+  // 프레임이 밀려도 한 번에 3스텝까지만 따라잡는다 (느린 기기에서 더 느려지는 악순환 방지)
+  for (let n = 0; acc >= STEP && n < 3; n++) {
     if (game.state === 'MENU' || game.state === 'OVER') physicsStep(); else gameStep(STEP);
     acc -= STEP;
   }
+  if (acc > STEP) acc = 0;
+  autoQuality(dt);
   for (const p of prizes) {
     p.mesh.position.copy(p.body.position);
     p.mesh.quaternion.copy(p.body.quaternion);
@@ -1026,4 +1045,4 @@ function frame() {
 frame();
 
 // 디버그/테스트용
-window.__game = { game, claw, prizes, input, tryDrop, startGame, cam, gameStep, reveals, onWin, removePrize };
+window.__game = { renderer, world, game, claw, prizes, input, tryDrop, startGame, cam, gameStep, reveals, onWin, removePrize };
