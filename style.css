@@ -86,3 +86,13 @@ html, body {
   #dropBtn { transform-origin: right bottom; width: 92px; height: 92px; font-size: 18px; }
 }
 @media (max-width: 640px) { #hint { display: none; } }
+
+#timer {
+  position: fixed; top: 12px; left: 50%; transform: translateX(-50%); min-width: 64px; text-align: center;
+  background: rgba(20, 10, 45, .72); border: 2px solid #7df0ff; border-radius: 14px; padding: 4px 14px;
+  font-size: 30px; font-weight: 900; font-variant-numeric: tabular-nums; color: #7df0ff;
+  opacity: 0; transition: opacity .2s; pointer-events: none;
+}
+#timer.show { opacity: 1; }
+#timer.hurry { color: #ff5f6f; border-color: #ff5f6f; }
+@media (max-width: 640px) { #timer { top: 84px; } #collection { top: 136px; } }

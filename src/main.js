@@ -16,6 +16,10 @@ const OPEN = 0.5, CLOSED = -0.4;
 const HOLD_DEPTH = 0.36;     // 잡힌 인형이 매달리는 깊이
 const START_COINS = 10;
 const STEP = 1 / 60;
+const SWAY_GAIN = 0.4, SWAY_W2 = 30, SWAY_DAMP = 1.0;
+const GRAB_RADIUS = 0.27;
+const nextStrongAt = () => 5 + Math.floor(Math.random() * 6);   // 5~10판 실패 후 강한 집게
+const MOVE_TIME = 15;        // 조작 제한 시간(초): 첫 조작부터 카운트, 끝나면 자동으로 내려감
 
 const G_STATIC = 1, G_PRIZE = 2, G_CLAW = 4;
 
@@ -262,6 +266,8 @@ buildRoom();
 // ───────────────────────── 집게 ─────────────────────────
 const claw = {
   x: HOME.x, z: HOME.z, y: REST_Y, theta: OPEN, thetaTarget: OPEN,
+  px: HOME.x, pz: HOME.z,          // 흔들림이 반영된 실제 집게 위치
+  sway: { x: 0, z: 0, vx: 0, vz: 0, lx: HOME.x, lz: HOME.z, lvx: 0, lvz: 0 },
   group: new THREE.Group(), swings: [], parts: [], held: null, constraint: null,
 };
 
@@ -328,18 +334,10 @@ function buildClaw() {
 }
 buildClaw();
 
-// 조준 표시 링
-const aim = new THREE.Mesh(
-  new THREE.RingGeometry(0.2, 0.24, 40),
-  new THREE.MeshBasicMaterial({ color: 0xff2d6f, transparent: true, opacity: 0.75, depthWrite: false, side: THREE.DoubleSide }),
-);
-aim.rotation.x = -Math.PI / 2;
-scene.add(aim);
-
-const _v = new THREE.Vector3(), _q = new THREE.Quaternion();
+const _v = new THREE.Vector3(), _q = new THREE.Quaternion(), _down = new THREE.Vector3(0, -1, 0);
 // 집게 메시 → 키네마틱 바디. teleport=false면 속도로 이동시켜 접촉이 자연스럽게 풀림.
 function syncClaw(teleport) {
-  claw.group.position.set(claw.x, claw.y, claw.z);
+  claw.group.position.set(claw.px, claw.y, claw.pz);
   for (const s of claw.swings) s.rotation.z = claw.theta;
   claw.group.updateMatrixWorld(true);
   const move = (body, p) => {
@@ -356,8 +354,10 @@ function syncClaw(teleport) {
   claw.bridge.position.z = claw.z;
   claw.carriage.position.set(claw.x, RAIL_Y, claw.z);
   const top = RAIL_Y - 0.05, bottom = claw.y + 0.28;
-  claw.rope.position.set(claw.x, (top + bottom) / 2, claw.z);
-  claw.rope.scale.y = Math.max(0.001, top - bottom);
+  _v.set(claw.px - claw.x, bottom - top, claw.pz - claw.z);
+  claw.rope.position.set((claw.x + claw.px) / 2, (top + bottom) / 2, (claw.z + claw.pz) / 2);
+  claw.rope.scale.y = Math.max(0.001, _v.length());
+  claw.rope.quaternion.setFromUnitVectors(_down, _v.normalize());
 }
 
 // ───────────────────────── 인형 ─────────────────────────
@@ -406,7 +406,7 @@ function fillMachine(count) {
 const game = {
   state: 'MENU', t: 0, coins: START_COINS, score: 0,
   best: Number(localStorage.getItem('claw-best') || 0),
-  wonThisRound: 0, slipAt: Infinity, grabTime: 0, grabTried: false,
+  wonThisRound: 0, sinceWin: 0, strongAt: nextStrongAt(), timeLeft: MOVE_TIME, timing: false, slipAt: Infinity, grabTime: 0, grabTried: false,
   pendingMask: [], collected: [],
 };
 const input = { up: false, down: false, left: false, right: false };
@@ -432,13 +432,14 @@ function setState(s) { game.state = s; game.t = 0; updateHud(); }
 function startGame() {
   while (prizes.length) removePrize(prizes[0]);
   releaseHeld();
-  Object.assign(claw, { x: HOME.x, z: HOME.z, y: REST_Y, theta: OPEN, thetaTarget: OPEN });
+  Object.assign(claw, { x: HOME.x, z: HOME.z, px: HOME.x, pz: HOME.z, y: REST_Y, theta: OPEN, thetaTarget: OPEN });
+  Object.assign(claw.sway, { x: 0, z: 0, vx: 0, vz: 0, lx: HOME.x, lz: HOME.z, lvx: 0, lvz: 0 });
   syncClaw(true);
   fillMachine(30);
   settling = true;
   for (let i = 0; i < 240; i++) physicsStep();
   settling = false;
-  Object.assign(game, { coins: START_COINS, score: 0, wonThisRound: 0, collected: [] });
+  Object.assign(game, { coins: START_COINS, score: 0, wonThisRound: 0, collected: [], sinceWin: 0, strongAt: nextStrongAt(), timing: false });
   $('collection').innerHTML = '';
   $('overlay').classList.add('hidden');
   setView(0);
@@ -448,6 +449,9 @@ function startGame() {
 function tryDrop() {
   if (game.state !== 'IDLE' || game.coins <= 0) return;
   game.coins--;
+  game.sinceWin++;
+  game.timing = false;
+  $('timer').classList.remove('show');
   game.wonThisRound = 0;
   game.grabTried = false;
   game.slipAt = Infinity;
@@ -468,7 +472,7 @@ function rayDown(x, y, z, len) {
 // 허브 바로 아래에 인형이 닿았는지 (중앙 + 주변 4점)
 function hubTouching() {
   const pts = [[0, 0], [0.09, 0], [-0.09, 0], [0, 0.09], [0, -0.09]];
-  return pts.some(([dx, dz]) => rayDown(claw.x + dx, claw.y, claw.z + dz, 0.24) < 0.24);
+  return pts.some(([dx, dz]) => rayDown(claw.px + dx, claw.y, claw.pz + dz, 0.24) < 0.24);
 }
 
 function gripAngle(r) {
@@ -478,28 +482,32 @@ function gripAngle(r) {
 function tryGrab() {
   let best = null, bestScore = Infinity;
   for (const p of prizes) {
-    const dx = p.body.position.x - claw.x, dz = p.body.position.z - claw.z;
+    const dx = p.body.position.x - claw.px, dz = p.body.position.z - claw.pz;
     const d = Math.hypot(dx, dz), dy = claw.y - p.body.position.y;
-    if (d > 0.34 || dy < 0.12 || dy > 0.8) continue;
+    if (d > GRAB_RADIUS || dy < 0.12 || dy > 0.8) continue;
     const score = d + Math.abs(dy - 0.45) * 0.3;
     if (score < bestScore) { bestScore = score; best = { p, d }; }
   }
   if (!best) return;
   const { p, d } = best;
-  const q = 1 - d / 0.34;
-  let hold = THREE.MathUtils.clamp(1.25 * Math.pow(q, 1.3), 0.05, 0.95);
-  if (p.type.single) hold *= 0.85;
+  // 실제 기계처럼: 평소엔 집게 힘이 약해 들어 올리다 놓치고,
+  // 일정 횟수 실패가 쌓이면(확률 주기) 힘이 세져 제대로 잡힌다.
+  const q = 1 - d / GRAB_RADIUS;
+  const strong = game.sinceWin >= game.strongAt;
+  let hold = strong ? (q > 0.3 ? 0.93 : 0.3) : 0.14 * q;
+  if (p.type.single) hold *= 0.7;
 
   // 현재 위치 그대로 붙잡은 뒤 집게 중심으로 서서히 끌어당김
   const wp = p.body.pointToWorldFrame(p.grip);
-  const pivotA = new CANNON.Vec3(wp.x - claw.x, wp.y - claw.y, wp.z - claw.z);
+  const pivotA = new CANNON.Vec3(wp.x - claw.px, wp.y - claw.y, wp.z - claw.pz);
   claw.constraint = new CANNON.PointToPointConstraint(claw.hubBody, pivotA, p.body, p.grip, 60);
   world.addConstraint(claw.constraint);
   p.body.collisionFilterMask = G_STATIC | G_PRIZE;
   claw.held = p;
   claw.thetaTarget = gripAngle(p.r);
   game.grabTime = 0;
-  game.slipAt = Math.random() < hold ? Infinity : 0.5 + Math.random() * 2.3;
+  // 놓칠 때는 들어 올리는 도중이거나, 꼭대기에서 덜컹하며 출발한 직후
+  game.slipAt = Math.random() < hold ? Infinity : (Math.random() < 0.45 ? 0.5 + Math.random() * 1.0 : 1.75 + Math.random() * 0.9);
   sfx.grab();
 }
 
@@ -516,6 +524,8 @@ function onWin(p) {
   game.score += p.type.points;
   game.coins += bonus;
   game.wonThisRound++;
+  game.sinceWin = 0;
+  game.strongAt = nextStrongAt();
   game.collected.push(p.type.emoji);
   const s = document.createElement('span');
   s.textContent = p.type.emoji;
@@ -561,6 +571,17 @@ function gameStep(h) {
         claw.x = THREE.MathUtils.clamp(claw.x + dx * n, -LIMIT, LIMIT);
         claw.z = THREE.MathUtils.clamp(claw.z + dz * n, -LIMIT, LIMIT);
         moving.v = true;
+        if (!game.timing) { game.timing = true; game.timeLeft = MOVE_TIME; $('timer').classList.add('show'); }
+      }
+      if (game.timing) {
+        game.timeLeft -= h;
+        const sec = Math.max(0, Math.ceil(game.timeLeft));
+        if ($('timer').textContent !== String(sec)) {
+          $('timer').textContent = sec;
+          $('timer').classList.toggle('hurry', sec <= 5);
+          if (sec <= 5 && sec > 0) sfx.tone(880, 0.06, { vol: 0.12 });
+        }
+        if (game.timeLeft <= 0) tryDrop();
       }
       break;
     }
@@ -621,6 +642,19 @@ function gameStep(h) {
   // 집게 손가락 각도
   const dth = claw.thetaTarget - claw.theta, ms = 2.6 * h;
   claw.theta += THREE.MathUtils.clamp(dth, -ms, ms);
+
+  // 줄에 매달린 집게의 흔들림: 캐리지가 가속·정지할 때 반대로 출렁임
+  const w = claw.sway;
+  const cvx = (claw.x - w.lx) / h, cvz = (claw.z - w.lz) / h;
+  const ax = (cvx - w.lvx) / h, az = (cvz - w.lvz) / h;
+  w.vx += (-ax * SWAY_GAIN - SWAY_W2 * w.x - SWAY_DAMP * w.vx) * h;
+  w.vz += (-az * SWAY_GAIN - SWAY_W2 * w.z - SWAY_DAMP * w.vz) * h;
+  w.x += w.vx * h; w.z += w.vz * h;
+  Object.assign(w, { lx: claw.x, lz: claw.z, lvx: cvx, lvz: cvz });
+  const depth = (RAIL_Y - claw.y) / (RAIL_Y - REST_Y);   // 줄이 길수록 크게 흔들림
+  const lim = HALF - 0.3;
+  claw.px = THREE.MathUtils.clamp(claw.x + w.x * Math.min(depth, 2.5), -lim, lim);
+  claw.pz = THREE.MathUtils.clamp(claw.z + w.z * Math.min(depth, 2.5), -lim, lim);
 
   sfx.setMotor(moving.v, moving.freq);
   physicsStep();
@@ -689,14 +723,6 @@ function updateEffects(dt, time) {
   deco.stickBase.rotation.z += (tz - deco.stickBase.rotation.z) * Math.min(1, dt * 14);
   btnPress = Math.max(0, btnPress - dt * 4);
   deco.btn.position.y = -0.02 - Math.min(1, btnPress) * 0.035;
-
-  // 조준 링
-  aim.visible = idle;
-  if (idle) {
-    const d = rayDown(claw.x, claw.y - 0.2, claw.z, 4);
-    aim.position.set(claw.x, claw.y - 0.2 - (isFinite(d) ? d : claw.y - 0.2) + 0.015, claw.z);
-    aim.material.opacity = 0.55 + Math.sin(time * 6) * 0.25;
-  }
 }
 
 function updateCamera(dt) {
