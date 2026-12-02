@@ -51,7 +51,7 @@ const cam = { az: 0, pol: 1.3, zoom: 1, taz: 0, tpol: 1.3, view: 0, fit: 9 };
 // 조명
 scene.add(new THREE.HemisphereLight(0xfff0ff, 0x402060, 1.1));
 const sun = new THREE.DirectionalLight(0xffffff, 2.2);
-sun.position.set(0, 9, 0.01);   // 수직 조명 → 집게 그림자가 바로 아래에 떨어져 조준에 도움
+sun.position.set(0, 9, 0.01);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 Object.assign(sun.shadow.camera, { left: -2, right: 2, top: 2, bottom: -2, near: 1, far: 12 });
@@ -282,7 +282,7 @@ function buildClaw() {
   cap.position.y = 0.07;
   const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.2, 8), chrome);
   neck.position.y = 0.2;
-  for (const m of [hub, cap, neck]) { m.castShadow = true; g.add(m); }
+  for (const m of [hub, cap, neck]) g.add(m);   // 집게는 그림자를 드리우지 않음 (조준 힌트 방지)
 
   const hubBody = new CANNON.Body({
     type: CANNON.Body.KINEMATIC, shape: new CANNON.Sphere(0.12),
@@ -308,7 +308,6 @@ function buildClaw() {
       const m = new THREE.Mesh(new THREE.BoxGeometry(s.len, 0.035, s.w), chrome);
       m.position.set(s.mid[0], s.mid[1], 0);
       m.rotation.z = s.rot;
-      m.castShadow = true;
       swing.add(m);
       const body = new CANNON.Body({
         type: CANNON.Body.KINEMATIC,
@@ -320,7 +319,6 @@ function buildClaw() {
     }
     const tip = new THREE.Mesh(new THREE.SphereGeometry(0.04, 10, 8), red);
     tip.position.set(0.1, -0.48, 0);
-    tip.castShadow = true;
     swing.add(tip);
   }
 
@@ -328,7 +326,6 @@ function buildClaw() {
   const dark = mat(0x3a3f55, { roughness: 0.4, metalness: 0.7 });
   claw.bridge = box(HALF * 2 - 0.1, 0.07, 0.1, chrome, 0, RAIL_Y, 0);
   claw.carriage = box(0.26, 0.14, 0.26, dark, 0, RAIL_Y, 0);
-  claw.carriage.castShadow = true;
   claw.rope = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 1, 6), dark);
   scene.add(claw.rope);
 }
