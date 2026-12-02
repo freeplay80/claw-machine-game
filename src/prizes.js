@@ -2,9 +2,10 @@
 // 각 종류는 보이는 모델과, 물리 엔진에 넣을 충돌 모양(구·상자 조합)을 함께 정의한다.
 import * as THREE from 'three';
 
-const sphereGeo = new THREE.SphereGeometry(1, 24, 18);
-const coneGeo = new THREE.ConeGeometry(1, 1, 16);
-const capsuleGeo = new THREE.CapsuleGeometry(1, 2.6, 6, 12);
+const sphereGeo = new THREE.SphereGeometry(1, 16, 12);
+const sphereLo = new THREE.SphereGeometry(1, 9, 6);    // 눈·귀 같은 작은 부품용
+const coneGeo = new THREE.ConeGeometry(1, 1, 10);
+const capsuleGeo = new THREE.CapsuleGeometry(1, 2.6, 3, 8);
 const boxGeo = new THREE.BoxGeometry(1, 1, 1);
 
 const matCache = new Map();
@@ -19,7 +20,8 @@ const goldMat = new THREE.MeshStandardMaterial({ color: 0xffc928, roughness: 0.2
 const shiny = (color, extra = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.3, metalness: 0.2, ...extra });
 
 function part(parent, geo, mat, x, y, z, sx, sy = sx, sz = sx) {
-  const m = new THREE.Mesh(geo, mat);
+  const small = geo === sphereGeo && Math.max(sx, sy, sz) < 0.09;
+  const m = new THREE.Mesh(small ? sphereLo : geo, mat);
   m.position.set(x, y, z);
   m.scale.set(sx, sy, sz);
   m.castShadow = true;
@@ -140,10 +142,10 @@ Object.assign(builders, {
   donut(r, c) {
     const g = new THREE.Group();
     const t = 0.42 * r;
-    const dough = new THREE.Mesh(new THREE.TorusGeometry(r, t, 12, 28), plush(0xe2a55c));
+    const dough = new THREE.Mesh(new THREE.TorusGeometry(r, t, 8, 20), plush(0xe2a55c));
     dough.rotation.x = Math.PI / 2;
     dough.castShadow = true;
-    const icing = new THREE.Mesh(new THREE.TorusGeometry(r, t * 0.86, 10, 28), plush(c));
+    const icing = new THREE.Mesh(new THREE.TorusGeometry(r, t * 0.86, 8, 20), plush(c));
     icing.rotation.x = Math.PI / 2;
     icing.position.y = t * 0.34;
     icing.scale.set(1, 1, 0.7);
@@ -221,9 +223,9 @@ const CAPSULE_COLORS = [0xff5f8f, 0x4fa8ff, 0x52c96a, 0xffb52e, 0x9b6bff];
 
 const octaGeo = new THREE.OctahedronGeometry(1);
 const cylGeo = new THREE.CylinderGeometry(1, 1, 1, 20);
-const hemiTop = new THREE.SphereGeometry(1, 28, 14, 0, Math.PI * 2, 0, Math.PI / 2);
-const hemiBottom = new THREE.SphereGeometry(1, 28, 14, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
-const torus = (R, t) => new THREE.TorusGeometry(R, t, 10, 28);
+const hemiTop = new THREE.SphereGeometry(1, 20, 8, 0, Math.PI * 2, 0, Math.PI / 2);
+const hemiBottom = new THREE.SphereGeometry(1, 20, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
+const torus = (R, t) => new THREE.TorusGeometry(R, t, 8, 20);
 
 // 내용물 모델. s는 대략적인 반지름.
 const contentBuilders = {
@@ -325,6 +327,49 @@ Object.assign(builders, {
   capsule(r, c, extra) { return buildCapsule(r, c, extra.content.id); },
 });
 
+// ── 성능: 부품 합치기 ──
+// 경품 하나는 부품이 15개 안팎이라 그대로 두면 그리기 호출이 수백 번이 된다.
+// 불투명한 부품을 꼭짓점 색을 가진 메시 하나로 합쳐 경품당 한 번만 그리게 한다.
+const bakedMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05 });
+const _c = new THREE.Color();
+
+export function bake(group) {
+  group.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(group.matrixWorld).invert();
+  const pos = [], nor = [], col = [], idx = [];
+  const keep = [];
+  group.traverse((o) => {
+    if (!o.isMesh) return;
+    if (o.material.transparent) { keep.push(o); return; }
+    const g = o.geometry.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld));
+    const base = pos.length / 3, p = g.attributes.position, n = g.attributes.normal;
+    _c.copy(o.material.color);
+    if (o.material.emissive) _c.lerp(o.material.emissive, 0.25);
+    for (let i = 0; i < p.count; i++) {
+      pos.push(p.getX(i), p.getY(i), p.getZ(i));
+      nor.push(n.getX(i), n.getY(i), n.getZ(i));
+      col.push(_c.r, _c.g, _c.b);
+    }
+    if (g.index) for (let i = 0; i < g.index.count; i++) idx.push(base + g.index.getX(i));
+    else for (let i = 0; i < p.count; i++) idx.push(base + i);
+    g.dispose();
+  });
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  geo.setIndex(idx);
+  const out = new THREE.Group();
+  const mesh = new THREE.Mesh(geo, bakedMat);
+  mesh.castShadow = true;
+  out.add(mesh);
+  for (const o of keep) {           // 투명한 부품(캡슐 뚜껑)은 그대로 둔다
+    o.matrix.multiplyMatrices(inv, o.matrixWorld).decompose(o.position, o.quaternion, o.scale);
+    out.add(o);
+  }
+  return out;
+}
+
 // ── 충돌 모양 (구·상자 조합) ──
 const sph = (r, x = 0, y = 0, z = 0) => ({ kind: 'sphere', r, pos: [x, y, z] });
 const dollShapes = (r) => [sph(r), sph(0.72 * r, 0, 1.05 * r, 0)];
@@ -412,7 +457,7 @@ export function makePrize() {
     emoji: type.emoji,
     points: Math.round(type.points * size.points / 10) * 10,
     jumbo: size.scale > 1.2,
-    mesh: builders[type.id](r, color, extra),
+    mesh: bake(builders[type.id](r, color, extra)),
     shapes: type.shapes(r),
     grip: type.grip(r),
     gripR: type.gripR(r),
