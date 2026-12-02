@@ -43,8 +43,8 @@ const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 80);
 const camTarget = new THREE.Vector3(0, 1.25, 0);
 const VIEWS = [
   { name: '정면', az: 0, pol: 1.3 },
-  { name: '측면', az: 1.2, pol: 1.3 },
-  { name: '위', az: 0, pol: 0.3 },
+  { name: '오른쪽', az: 1.2, pol: 1.3 },
+  { name: '왼쪽', az: -1.2, pol: 1.3 },
 ];
 const cam = { az: 0, pol: 1.3, zoom: 1, taz: 0, tpol: 1.3, view: 0, fit: 9 };
 
@@ -97,7 +97,7 @@ function staticBox(w, h, d, x, y, z) {
 
 // ───────────────────────── 캐비닛 ─────────────────────────
 const leds = [];
-const roof = new THREE.Group();   // 위에서 볼 때 숨기는 지붕
+const roof = new THREE.Group();
 scene.add(roof);
 function buildCabinet() {
   const bodyMat = mat(0xff4f9e, { roughness: 0.35, metalness: 0.1 });
@@ -731,7 +731,6 @@ function updateCamera(dt) {
     camTarget.z + d * Math.sin(cam.pol) * Math.cos(cam.az),
   );
   camera.lookAt(camTarget);
-  roof.visible = cam.pol > 0.8;
 }
 
 function resize() {
@@ -801,7 +800,7 @@ canvas.addEventListener('pointermove', (e) => {
   p.x = e.clientX; p.y = e.clientY;
   if (pointers.size === 1) {
     cam.taz = THREE.MathUtils.clamp(cam.taz - dx * 0.006, -1.35, 1.35);
-    cam.tpol = THREE.MathUtils.clamp(cam.tpol - dy * 0.005, 0.3, 1.5);
+    cam.tpol = THREE.MathUtils.clamp(cam.tpol - dy * 0.005, 1.0, 1.5);
   } else if (pointers.size === 2) {
     const [a, b] = [...pointers.values()];
     const d = Math.hypot(a.x - b.x, a.y - b.y);
