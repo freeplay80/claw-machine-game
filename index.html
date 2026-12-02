@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>3D 인형뽑기</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three.module.js",
+    "cannon-es": "./vendor/cannon-es.js"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<div id="hud">
+  <div class="stat"><span class="label">코인</span><span id="coins" class="value">10</span></div>
+  <div class="stat"><span class="label">점수</span><span id="score" class="value">0</span></div>
+  <div class="stat"><span class="label">최고</span><span id="best" class="value">0</span></div>
+</div>
+
+<div id="topRight">
+  <button id="viewBtn" title="시점 전환 (V)">🎥 정면</button>
+  <button id="muteBtn" title="소리 (M)">🔊</button>
+</div>
+
+<div id="collection"></div>
+<div id="timer"></div>
+<div id="toast"></div>
+<div id="hint">이동: 방향키 / WASD · 집게 내리기: Space · 시점: V · 화면 드래그로 둘러보기</div>
+
+<div id="pad">
+  <button data-dir="up" class="up">▲</button>
+  <button data-dir="left" class="left">◀</button>
+  <button data-dir="right" class="right">▶</button>
+  <button data-dir="down" class="down">▼</button>
+</div>
+<button id="dropBtn">DROP</button>
+
+<div id="overlay">
+  <div class="card">
+    <h1>3D 인형뽑기</h1>
+    <p id="overlayText">집게를 움직여 인형을 뽑아 왼쪽 앞 배출구에 떨어뜨리세요.<br>집게 힘이 약해서 자주 놓칩니다. 흔들림이 멎은 뒤 한가운데를 노리세요.</p>
+    <button id="startBtn">게임 시작</button>
+  </div>
+</div>
+
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
