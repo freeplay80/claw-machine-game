@@ -22,7 +22,7 @@ const MAX_LEN = RAIL_Y - MIN_Y - ATTACH_Y;     // 다 풀었을 때의 줄 길�
 const CLAW_MASS = 0.8;
 const CARRIAGE_ACCEL = 2.8;
 const SWING_DAMP = 3;
-const PRIZE_COUNT = 46;
+const PRIZE_COUNT = 31;
 const GRAB_RADIUS = 0.3;
 const nextStrongAt = () => 5 + Math.floor(Math.random() * 6);   // 5~10판 실패 후 강한 집게
 const MOVE_TIME = 15;        // 조작 제한 시간(초): 첫 조작부터 카운트, 끝나면 자동으로 내려감
@@ -423,20 +423,17 @@ function renderClaw() {
 const prizes = [];
 let settleT = 0;      // 경품을 쏟아부은 뒤 자리 잡는 시간(초). 이 동안 배출구로 빠진 것은 다시 떨어뜨린다
 let pileFresh = true; // 아직 아무도 건드리지 않은 더미인지
-let heap = { x: 0.3, z: -0.3 };
+let heap = { x: 0.55, z: -0.55 };
+let pendingSpawns = 0, spawnTick = 0;
 
 // 일부는 한곳에 몰아서 떨어뜨려 더미가 생기게 한다
 function spawnPoint(y) {
   for (;;) {
-    let x, z;
-    if (Math.random() < 0.65) {
-      const a = Math.random() * 6.283, d = Math.random() * 0.4;
-      x = heap.x + Math.cos(a) * d; z = heap.z + Math.sin(a) * d;
-    } else {
-      x = (Math.random() * 2 - 1) * 1.1; z = (Math.random() * 2 - 1) * 1.1;
-    }
+    // 배출구(왼쪽 앞)의 반대편인 오른쪽 뒤를 중심으로 뿌린다: 대부분은 더미에, 나머지는 그 주변에 넓게
+    const a = Math.random() * 6.283, d = Math.random() * (Math.random() < 0.65 ? 0.4 : 0.7);
+    const x = heap.x + Math.cos(a) * d, z = heap.z + Math.sin(a) * d;
     if (Math.abs(x) > 1.1 || Math.abs(z) > 1.1) continue;
-    if (x < -CHUTE + 0.4 && z > CHUTE - 0.4) continue;   // 배출구 근처 제외
+    if (x < -0.1 && z > 0.1) continue;                   // 배출구가 있는 왼쪽 앞 구역에는 뿌리지 않음
     return new CANNON.Vec3(x, y, z);
   }
 }
@@ -469,8 +466,9 @@ function removePrize(p) {
 }
 
 function fillMachine(count) {
-  heap = { x: Math.random() * 1.2 - 0.3, z: Math.random() * 1.2 - 0.8 };
-  for (let i = 0; i < count; i++) spawnPrize(0.5 + (i % 10) * 0.2 + Math.random() * 0.12);
+  heap = { x: 0.5 + Math.random() * 0.25, z: -0.5 - Math.random() * 0.25 };
+  // 한꺼번에 겹쳐 만들면 서로 밀어내며 사방으로 튀므로, 위에서 하나씩 떨어뜨린다
+  pendingSpawns += count;
   settleT = 3.5;
 }
 
@@ -512,6 +510,7 @@ function startGame() {
   // 다시 만들 때도 미리 계산하느라 멈추지 않고, 눈앞에서 쏟아져 쌓이게 둔다.
   if (!pileFresh) {
     while (prizes.length) removePrize(prizes[0]);
+    pendingSpawns = 0;
     fillMachine(PRIZE_COUNT);
   }
   Object.assign(game, { coins: START_COINS, score: 0, wonThisRound: 0, collected: [], sinceWin: 0, strongAt: nextStrongAt(), timing: false });
@@ -706,7 +705,10 @@ function limitSpeed(b, max) {
 
 function physicsStep() {
   stepReveals(STEP);
-  settleT = Math.max(0, settleT - STEP);
+  if (pendingSpawns > 0) {
+    settleT = 3.5;
+    if (++spawnTick % 4 === 0) { spawnPrize(1.3); pendingSpawns--; }
+  } else settleT = Math.max(0, settleT - STEP);
   updateClawShapes();
   // 줄과 관절의 마찰: 캐리지 기준 흔들림과 회전을 서서히 줄인다
   const cb0 = claw.body, kd = Math.min(1, SWING_DAMP * STEP);
@@ -816,7 +818,7 @@ function gameStep(h) {
     case 'RELEASE':
       if (game.t >= 1.6 && !reveals.length) {   // 캡슐을 여는 중이면 끝날 때까지 기다림
         if (!game.wonThisRound) { toast('아쉬워요… 다시 도전!'); sfx.miss(); }
-        if (prizes.length < 10) { fillMachine(16); toast('경품이 보충되었습니다!'); }
+        if (prizes.length < 7) { fillMachine(11); toast('경품이 보충되었습니다!'); }
         if (game.coins <= 0) gameOver(); else setState('IDLE');
       }
       break;
